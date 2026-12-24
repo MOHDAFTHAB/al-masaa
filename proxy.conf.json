@@ -1,0 +1,7 @@
+{
+  "/api": {
+    "target": "https://disciplined-enjoyment-production-561e652f.up.railway.app",
+    "secure": true,
+    "changeOrigin": true
+  }
+}

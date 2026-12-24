@@ -1,0 +1,10 @@
+:root { --paper:#f4f5f3; --ink:#1b2a33; --blue:#1f4968; --brass:#9a7532; --line:#c5ccce; }
+* { box-sizing: border-box; }
+body { margin:0; font-family:Jost,system-ui,sans-serif; color:var(--ink); background:var(--paper); }
+h1,h2,.brand { font-family:Marcellus,Georgia,serif; font-weight:400; margin:0; }
+input { font:inherit; width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:0; background:#fff; }
+button { font:inherit; padding:8px 16px; border:1px solid var(--blue); background:var(--blue); color:#fff; cursor:pointer; }
+button.ghost { background:transparent; color:var(--blue); }
+button:disabled { opacity:.5; cursor:default; }
+input:focus-visible, button:focus-visible { outline:2px solid var(--brass); outline-offset:2px; }
+.error { color:#a32d20; }
