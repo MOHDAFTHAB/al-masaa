@@ -1,0 +1,88 @@
+@if (!session()) {
+  <form class="login" (ngSubmit)="signIn()">
+    <h1>Al Masaa</h1><p>Architecture and interior design</p>
+    <input name="u" placeholder="Username" [(ngModel)]="login.username" required>
+    <input name="p" type="password" placeholder="Password" [(ngModel)]="login.password" required>
+    <button>Sign in</button>
+    @if (msg()) { <p class="red">{{ msg() }}</p> }
+  </form>
+} @else {
+  <header><h2>Al Masaa</h2><span>{{ session().user.name }}</span><button (click)="logout()">Sign out</button></header>
+  <nav>
+    @for (t of ['Employees', 'Attendance', 'Expenses']; track t) {
+      <button [class.ghost]="tab() !== t" (click)="open(t)">{{ t }}</button>
+    }
+  </nav>
+  <main>
+    @if (tab() !== 'Employees') {
+      <div class="bar">
+        <input type="date" [(ngModel)]="from" (change)="load()">
+        <input type="date" [(ngModel)]="to" (change)="load()">
+        <button class="ghost" (click)="period(1)">Today</button>
+        <button class="ghost" (click)="period(7)">Week</button>
+        <button class="ghost" (click)="period(30)">Month</button>
+      </div>
+    }
+    <div class="bar">
+      @if (tab() === 'Attendance') { <button (click)="punch('checkin')">Check in</button><button (click)="punch('checkout')">Check out</button> }
+      @if (tab() === 'Employees' && staff) { <button (click)="form.set({ access: 'EMPLOYEE' })">Add employee</button> }
+      @if (tab() === 'Expenses') { <button (click)="form.set({ spentOn: to })">Add expense</button> }
+      <button class="ghost" (click)="export('pdf')">PDF report</button>
+      <button class="ghost" (click)="export('csv')">Excel (CSV)</button>
+      @if (file(); as f) { <a [href]="f.url" [download]="f.name" target="_blank">Tap to save {{ f.name }}</a> }
+    </div>
+    @if (msg()) { <p class="red">{{ msg() }}</p> }
+    @if (tab() === 'Attendance' && staff) {
+      <p>Absent: <b class="red">{{ count('ABSENT') }}</b> · Working: {{ count('WORKING') }} · Needs approval: {{ count('NEEDS APPROVAL') }} · No checkout: {{ count('NO CHECKOUT') }}</p>
+    }
+
+    @if (form(); as f) {
+      <form class="bar box" (ngSubmit)="save()">
+        @if (tab() === 'Employees') {
+          @for (x of fields; track x[0]) {
+            <label>{{ x[1] }}<input [type]="x[0] === 'password' ? 'password' : 'text'" [name]="x[0]" [(ngModel)]="f[x[0]]"></label>
+          }
+          <label>Access<select name="access" [(ngModel)]="f.access">
+            <option>EMPLOYEE</option><option>ACCOUNTANT</option>
+            @if (session().user.access === 'ADMIN') { <option>ADMIN</option> }
+          </select></label>
+        } @else if (tab() === 'Expenses') {
+          <label>Date<input type="date" name="d" [(ngModel)]="f.spentOn" required></label>
+          <label>Details<input name="n" [(ngModel)]="f.note" required></label>
+          <label>Amount (AED)<input type="number" step="0.01" name="a" [(ngModel)]="f.amount" required></label>
+        } @else {
+          <label>Check in<input type="datetime-local" name="i" [(ngModel)]="f.checkIn"></label>
+          <label>Check out<input type="datetime-local" name="o" [(ngModel)]="f.checkOut"></label>
+        }
+        <button>{{ tab() === 'Attendance' ? 'Save and approve' : 'Save' }}</button>
+        <button type="button" class="ghost" (click)="form.set(null)">Cancel</button>
+      </form>
+    }
+
+    <div class="scroll"><table>
+      @switch (tab()) {
+        @case ('Employees') {
+          <tr><th>Employee name</th><th>Role</th><th>Basic salary</th><th>Allowance / OT</th><th>Paid</th><th>Pending</th><th></th></tr>
+          @for (e of rows(); track e) {
+            <tr><td>{{ e.name }}</td><td>{{ e.role }}</td><td>{{ aed(e.salary) }}</td><td>{{ aed(e.overTime) }}</td>
+              <td class="green">{{ aed(e.paidSalary) }}</td><td class="red">{{ aed(e.pending) }}</td>
+              <td><button class="ghost" (click)="export('pdf', [e])">PDF</button>
+                @if (staff) { <button class="ghost" (click)="edit(e)">Edit</button><button class="ghost" (click)="remove(e)">Delete</button> }</td></tr>
+          }
+        }
+        @case ('Attendance') {
+          <tr><th>Date</th><th>Employee</th><th>Check in</th><th>Check out</th><th>Status</th><th></th></tr>
+          @for (r of rows(); track r) {
+            <tr><td>{{ r.date }}</td><td>{{ r.name }}</td><td>{{ time(r.checkIn) }}</td><td>{{ time(r.checkOut) }}</td>
+              <td [class.red]="r.status === 'ABSENT'">{{ r.status }}</td>
+              <td>@if (staff) { <button class="ghost" (click)="fix(r)">Edit time</button> }</td></tr>
+          }
+        }
+        @default {
+          <tr><th>Date</th><th>Employee</th><th>Details</th><th>Amount</th></tr>
+          @for (x of rows(); track x) { <tr><td>{{ x.spentOn }}</td><td>{{ x.employee?.name }}</td><td>{{ x.note }}</td><td>{{ aed(x.amount) }}</td></tr> }
+        }
+      }
+    </table></div>
+  </main>
+}
