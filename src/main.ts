@@ -1,12 +1,27 @@
 import { Component, inject, isDevMode, signal } from '@angular/core';
 import { bootstrapApplication, DomSanitizer, SafeUrl } from '@angular/platform-browser';
 import { HttpClient, HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { forkJoin } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 
 const API = isDevMode() ? '/api' : 'https://disciplined-enjoyment-production-561e652f.up.railway.app/api';
 const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Dubai' });
 const aed = (v: any) => 'AED ' + Number(String(v || 0).replace(/,/g, '')).toLocaleString('en-AE', { minimumFractionDigits: 2 });
 const time = (v?: string) => v ? v.slice(11, 16) : '-';
+
+const F: Record<string, string> = { date: 'date', dueDate: 'date', total: 'number', paid: 'number' };
+// [field, label] for each ledger
+const SCHEMA: Record<string, { kind: string; fields: string[][] }> = {
+  Debits: { kind: 'DEBIT', fields: [['name', 'Name'], ['party', 'Shop'], ['site', 'Site'], ['category', 'Category'], ['total', 'Total'], ['paid', 'Paid'], ['bal', 'Pending'], ['date', 'Date']] },
+  Credits: { kind: 'CREDIT', fields: [['name', 'Name'], ['site', 'Site'], ['total', 'Total'], ['paid', 'Received'], ['bal', 'Balance'], ['date', 'Date']] },
+  Cheques: { kind: 'CHEQUE', fields: [['chequeNo', 'Cheque number'], ['name', 'Party name'], ['total', 'Amount'], ['dueDate', 'Due date'], ['category', 'Type'], ['status', 'Status']] },
+  Sites: { kind: 'SITE', fields: [['name', 'Site name'], ['party', 'Client'], ['location', 'Location'], ['status', 'Status'], ['total', 'Total'], ['paid', 'Received'], ['bal', 'Balance'], ['date', 'Start date'], ['dueDate', 'Expected completion']] },
+};
+const OPTIONS: Record<string, string[]> = {
+  'Debits.category': ['Material', 'Labour', 'Other'], 'Cheques.category': ['Received', 'Issued'],
+  'Cheques.status': ['Pending', 'Cleared'], 'Sites.status': ['Upcoming', 'Active', 'Inactive', 'Completed'],
+};
+const sum = (list: any[], key: string) => list.reduce((t, x) => t + Number(x[key] || 0), 0);
 
 @Component({
   selector: 'app-root',
@@ -29,6 +44,45 @@ class App {
   fields = [['name', 'Employee name'], ['role', 'Role'], ['salary', 'Basic salary'], ['overTime', 'Allowance / overtime'],
     ['paidSalary', 'Paid'], ['username', 'Login username'], ['password', 'New password']];
 
+  siteNames = signal<string[]>([]);
+  cards = signal({ profit: 0, loss: 0 });
+  inputType = (k: string) => F[k] ?? 'text';
+  get schema() { return SCHEMA[this.tab()]; }
+  get tabs() {
+    const all = ['Employees', 'Attendance', 'Expenses'];
+    if (this.staff) all.push(...Object.keys(SCHEMA));
+    if (this.session()?.user.access === 'ADMIN') all.unshift('Dashboard');
+    return all;
+  }
+  choices(k: string) { return k === 'site' ? this.siteNames() : OPTIONS[this.tab() + '.' + k]; }
+  view() { return this.table(this.rows()); }
+  totals() {
+    const by: Record<string, number> = {};
+    for (const r of this.rows()) by[r.name] = (by[r.name] ?? 0) + this.net(r.minutes);
+    return Object.entries(by).map(([name, m]) => ({ name, hours: (m / 60).toFixed(2) }));
+  }
+  private net(m: number | null) { return !m ? 0 : m > 300 ? m - 60 : m; } // 1 hour lunch
+  add() { this.form.set(this.schema ? { kind: this.schema.kind, date: day(new Date()), category: this.choices('category')?.[0], status: this.tab() === 'Sites' ? 'Active' : this.tab() === 'Cheques' ? 'Pending' : null } : { spentOn: this.to }); }
+  edit(e: any) { this.form.set({ ...e }); }
+  mail() { this.http.post(API + '/test-mail', {}, this.options).subscribe({ next: () => this.msg.set('Test email sent.'), error: this.fail }); }
+  private entries(kind: string) { return this.http.get<any[]>(`${API}/entries?kind=${kind}`, this.options); }
+
+  private dashboard() {
+    forkJoin([this.entries('SITE'), this.entries('DEBIT')]).subscribe({
+      next: ([sites, debits]) => {
+        const rows = sites.map(s => {
+          const own = debits.filter(d => d.site === s.name);
+          const cost = (c: string) => sum(own.filter(d => d.category === c), 'total');
+          const expense = sum(own, 'total');
+          return { ...s, material: cost('Material'), labour: cost('Labour'), other: expense - cost('Material') - cost('Labour'), expense, net: Number(s.total || 0) - expense };
+        });
+        this.cards.set({ profit: rows.reduce((t, r) => t + Math.max(r.net, 0), 0), loss: rows.reduce((t, r) => t + Math.max(-r.net, 0), 0) });
+        this.rows.set(rows);
+      },
+      error: this.fail,
+    });
+  }
+
   constructor() { if (this.session()) this.load(); }
 
   get staff() { return this.session()?.user.access !== 'EMPLOYEE' && !!this.session()?.user.access; }
@@ -41,7 +95,7 @@ class App {
 
   signIn() {
     this.http.post(API + '/login', this.login).subscribe({
-      next: s => { sessionStorage.setItem('s', JSON.stringify(s)); this.session.set(s); this.login.password = ''; this.open('Employees'); },
+      next: s => { sessionStorage.setItem('s', JSON.stringify(s)); this.session.set(s); this.login.password = ''; this.open(this.tabs[0]); },
       error: this.fail,
     });
   }
@@ -51,12 +105,29 @@ class App {
 
   load() {
     this.msg.set(''); this.file.set(null);
+    if (this.tab() === 'Dashboard') { this.dashboard(); return; }
+    if (this.schema) {
+      if (this.tab() !== 'Sites') this.entries('SITE').subscribe(s => this.siteNames.set(s.map(x => x.name)));
+      this.entries(this.schema.kind).subscribe({ next: list => this.rows.set(list.filter(x => this.inRange(x))), error: this.fail });
+      return;
+    }
     const path = { Employees: '/employees', Attendance: '/attendance', Expenses: '/expenses' }[this.tab()]!;
     const range = this.tab() === 'Employees' ? '' : `?from=${this.from}&to=${this.to}`;
     this.http.get<any[]>(API + path + range, this.options).subscribe({ next: r => this.rows.set(r), error: this.fail });
   }
 
-  period(days: number) { this.to = day(new Date()); this.from = day(new Date(Date.now() - (days - 1) * 864e5)); this.load(); }
+  private inRange(x: any) {
+    if (this.tab() === 'Sites') return (!x.date || x.date <= this.to) && (x.status !== 'Completed' || !x.dueDate || x.dueDate >= this.from);
+    const d = this.tab() === 'Cheques' ? x.dueDate : x.date;
+    return !d || (d >= this.from && d <= this.to);
+  }
+
+  period(days: number) { const now = new Date(day(new Date()) + 'T00:00:00Z');
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const a = new Date(now), b = new Date(now);
+    if (days === 7) { a.setUTCDate(now.getUTCDate() - (now.getUTCDay() + 6) % 7); b.setTime(a.getTime() + 6 * 864e5); }
+    if (days === 30) { a.setUTCDate(1); b.setUTCMonth(now.getUTCMonth() + 1, 0); }
+    this.from = iso(a); this.to = iso(b); this.load(); }
 
   private send(method: string, path: string, body?: unknown) {
     this.http.request(method, API + path, { ...this.options, body })
@@ -66,12 +137,12 @@ class App {
   punch(kind: 'checkin' | 'checkout') { this.send('POST', '/attendance/' + kind); }
   save() {
     const f = this.form();
+    if (this.schema) { this.send('POST', '/entries', f); return; }
     if (this.tab() === 'Employees') this.send('POST', '/employees', f);
     else if (this.tab() === 'Expenses') this.send('POST', '/expenses', f);
     else this.send('PUT', '/attendance', f);
   }
-  edit(e: any) { this.form.set({ ...e }); }
-  remove(e: any) { if (confirm(`Delete ${e.name}?`)) this.send('DELETE', '/employees/' + e.id); }
+  remove(e: any) { if (confirm(`Delete ${e.name}?`)) this.send('DELETE', (this.schema ? '/entries/' : '/employees/') + e.id); }
   fix(r: any) {
     this.form.set({ employeeId: r.employeeId, checkIn: r.checkIn?.slice(0, 16) ?? r.date + 'T09:00',
       checkOut: r.checkOut?.slice(0, 16) ?? r.date + 'T18:00' });
@@ -79,12 +150,25 @@ class App {
   count(status: string) { return this.rows().filter(r => r.status === status).length; }
 
   private table(rows: any[]): string[][] {
+    if (this.schema) {
+      const money = ['total', 'paid', 'bal'];
+      return [this.schema.fields.map(f => f[1]), ...rows.map(x => this.schema.fields.map(([k]) =>
+        k === 'bal' ? aed(Number(x.total || 0) - Number(x.paid || 0)) : money.includes(k) ? aed(x[k]) : x[k] ?? ''))];
+    }
+    if (this.tab() === 'Dashboard') {
+      const keys = ['total', 'paid', 'bal', 'material', 'labour', 'other', 'expense', 'profit', 'loss'];
+      const list = rows.map(r => ({ ...r, bal: Number(r.total || 0) - Number(r.paid || 0), profit: Math.max(r.net, 0), loss: Math.max(-r.net, 0) }));
+      return [['Site name', 'Total amount', 'Received', 'Balance', 'Material', 'Labour', 'Other', 'Total expense', 'Profit', 'Loss', 'Status'],
+        ...list.map(r => [r.name, ...keys.map(k => aed(r[k])), r.net < 0 ? 'Loss' : 'Profit']),
+        ['TOTAL', ...keys.map(k => aed(sum(list, k))), '']];
+    }
     if (this.tab() === 'Employees') return [['Employee name', 'Role', 'Basic salary', 'Allowance / OT', 'Paid', 'Pending'],
       ...rows.map(e => [e.name, e.role, aed(e.salary), aed(e.overTime), aed(e.paidSalary), aed(e.pending)])];
     if (this.tab() === 'Expenses') return [['Date', 'Employee', 'Details', 'Amount'],
       ...rows.map(x => [x.spentOn, x.employee.name, x.note ?? '', aed(x.amount)])];
     return [['Date', 'Employee', 'Check in', 'Check out', 'Hours', 'Status'],
-      ...rows.map(r => [r.date, r.name, time(r.checkIn), time(r.checkOut), r.minutes == null ? '-' : (r.minutes / 60).toFixed(2), r.status])];
+      ...rows.map(r => [r.date, r.name, time(r.checkIn), time(r.checkOut), r.minutes == null ? '-' : (this.net(r.minutes) / 60).toFixed(2), r.status]),
+      ...(this.staff ? this.totals().map(t => ['TOTAL', t.name, '', '', t.hours, '']) : [])];
   }
 
   // Builds the file, then shows a link to tap. Phones often block automatic downloads.
