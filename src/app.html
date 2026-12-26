@@ -7,14 +7,17 @@
     @if (msg()) { <p class="red">{{ msg() }}</p> }
   </form>
 } @else {
-  <header><h2>Al Masaa</h2><span>{{ session().user.name }}</span><button (click)="logout()">Sign out</button></header>
+  <header><h2>Al Masaa</h2><span>{{ session().user.name }}</span>@if (staff) { <button (click)="showNotes.set(!showNotes())">Alerts ({{ notes().length }})</button> }<button (click)="logout()">Sign out</button></header>
   <nav>
     @for (t of tabs; track t) {
       <button [class.ghost]="tab() !== t" (click)="open(t)">{{ t }}</button>
     }
   </nav>
   <main>
-    @if (tab() !== 'Employees' && tab() !== 'Dashboard') {
+    @if (showNotes()) {
+      <div class="box">@for (n of notes(); track $index) { <div>{{ n }}</div> } @empty { <div>No alerts today.</div> }</div>
+    }
+    @if (tab() !== 'Employees' && tab() !== 'Emails') {
       <div class="bar">
         <input type="date" [(ngModel)]="from" (change)="load()">
         <input type="date" [(ngModel)]="to" (change)="load()">
@@ -35,6 +38,20 @@
     @if (msg()) { <p class="red">{{ msg() }}</p> }
     @if (tab() === 'Attendance' && staff) {
       <p>Absent: <b class="red">{{ count('ABSENT') }}</b> · Working: {{ count('WORKING') }} · Needs approval: {{ count('NEEDS APPROVAL') }} · No checkout: {{ count('NO CHECKOUT') }}</p>
+    }
+
+    @if (invoice(); as i) {
+      <form class="bar box" (ngSubmit)="downloadInvoice()">
+        <b>{{ i.name }}</b>
+        <label>Month<input type="month" name="m" [(ngModel)]="i.month"></label>
+        <label>Basic<input name="b" [(ngModel)]="i.basic"></label>
+        <label>Allowance / OT<input name="al" [(ngModel)]="i.allowance"></label>
+        <label>Deduction<input name="de" [(ngModel)]="i.deduction"></label>
+        <label>Paid<input name="pd" [(ngModel)]="i.paid"></label>
+        <label>Note<input name="no" [(ngModel)]="i.note"></label>
+        <button>Create invoice</button>
+        <button type="button" class="ghost" (click)="invoice.set(null)">Close</button>
+      </form>
     }
 
     @if (form(); as f) {
@@ -77,6 +94,14 @@
         <div class="box">Net profit / loss<h2 [class.red]="cards().profit < cards().loss">{{ aed(cards().profit - cards().loss) }}</h2></div>
       </div>
     }
+    @if (tab() === 'Dashboard') {
+      @for (c of charts(); track c.title) {
+        <h3>{{ c.title }}</h3>
+        @for (b of c.bars; track $index) {
+          <div class="chart"><span>{{ b.label }}</span><div><i [style.width.%]="b.width" [style.background]="b.color"></i></div><span>{{ b.text }}</span></div>
+        } @empty { <p>Nothing to show.</p> }
+      }
+    }
     @if (tab() === 'Attendance' && staff) {
       <p>@for (t of totals(); track t.name) { <span>{{ t.name }}: <b>{{ t.hours }} h</b> &nbsp; </span> }</p>
     }
@@ -89,7 +114,7 @@
             <tr><td>{{ e.name }}</td><td>{{ e.role }}</td><td>{{ aed(e.salary) }}</td><td>{{ aed(e.overTime) }}</td>
               <td class="green">{{ aed(e.paidSalary) }}</td><td class="red">{{ aed(e.pending) }}</td>
               <td><button class="ghost" (click)="export('pdf', [e])">PDF</button>
-                @if (staff) { <button class="ghost" (click)="edit(e)">Edit</button><button class="ghost" (click)="remove(e)">Delete</button> }</td></tr>
+                @if (staff) { <button class="ghost" (click)="newInvoice(e)">Invoice</button><button class="ghost" (click)="edit(e)">Edit</button><button class="ghost" (click)="remove(e)">Delete</button> }</td></tr>
           }
         }
         @case ('Attendance') {

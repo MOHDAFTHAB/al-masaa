@@ -17,3 +17,5 @@ nav { padding:12px 16px 0; } main { padding:16px; } .bar { margin-bottom:12px; }
 .scroll { overflow-x:auto; } table { width:100%; border-collapse:collapse; background:#fff; }
 th, td { text-align:left; padding:8px; border:1px solid var(--line); white-space:nowrap; }
 .green { color:#197a3a; } .red { color:#b3261e; }
+.chart { display:grid; grid-template-columns:minmax(80px,160px) 1fr auto; gap:8px; margin:4px 0; }
+.chart i { display:block; height:18px; }

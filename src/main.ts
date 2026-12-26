@@ -16,6 +16,7 @@ const SCHEMA: Record<string, { kind: string; fields: string[][] }> = {
   Credits: { kind: 'CREDIT', fields: [['name', 'Name'], ['site', 'Site'], ['total', 'Total'], ['paid', 'Received'], ['bal', 'Balance'], ['date', 'Date']] },
   Cheques: { kind: 'CHEQUE', fields: [['chequeNo', 'Cheque number'], ['name', 'Party name'], ['total', 'Amount'], ['dueDate', 'Due date'], ['category', 'Type'], ['status', 'Status']] },
   Sites: { kind: 'SITE', fields: [['name', 'Site name'], ['party', 'Client'], ['location', 'Location'], ['status', 'Status'], ['total', 'Total'], ['paid', 'Received'], ['bal', 'Balance'], ['date', 'Start date'], ['dueDate', 'Expected completion']] },
+  Emails: { kind: 'EMAIL', fields: [['name', 'Alert email address']] },
 };
 const OPTIONS: Record<string, string[]> = {
   'Debits.category': ['Material', 'Labour', 'Other'], 'Cheques.category': ['Received', 'Issued'],
@@ -50,8 +51,8 @@ class App {
   get schema() { return SCHEMA[this.tab()]; }
   get tabs() {
     const all = ['Employees', 'Attendance', 'Expenses'];
-    if (this.staff) all.push(...Object.keys(SCHEMA));
-    if (this.session()?.user.access === 'ADMIN') all.unshift('Dashboard');
+    if (this.staff) all.push(...Object.keys(SCHEMA).filter(k => k !== 'Emails'));
+    if (this.session()?.user.access === 'ADMIN') { all.unshift('Dashboard'); all.push('Emails'); }
     return all;
   }
   choices(k: string) { return k === 'site' ? this.siteNames() : OPTIONS[this.tab() + '.' + k]; }
@@ -68,8 +69,10 @@ class App {
   private entries(kind: string) { return this.http.get<any[]>(`${API}/entries?kind=${kind}`, this.options); }
 
   private dashboard() {
-    forkJoin([this.entries('SITE'), this.entries('DEBIT')]).subscribe({
-      next: ([sites, debits]) => {
+    const get = (path: string) => this.http.get<any[]>(API + path, this.options);
+    const today = day(new Date());
+    forkJoin([this.entries('SITE'), this.entries('DEBIT'), this.entries('CREDIT'), get('/employees'), get(`/attendance?from=${today}&to=${today}`)]).subscribe({
+      next: ([sites, debits, credits, people, attendance]) => {
         const rows = sites.map(s => {
           const own = debits.filter(d => d.site === s.name);
           const cost = (c: string) => sum(own.filter(d => d.category === c), 'total');
@@ -78,12 +81,59 @@ class App {
         });
         this.cards.set({ profit: rows.reduce((t, r) => t + Math.max(r.net, 0), 0), loss: rows.reduce((t, r) => t + Math.max(-r.net, 0), 0) });
         this.rows.set(rows);
+        const inDates = (x: any) => x.date >= this.from && x.date <= this.to;
+        const income = sum(credits.filter(inDates), 'paid'), spent = sum(debits.filter(inDates), 'paid');
+        const paid = sum(people, 'paidSalary'), pending = sum(people, 'pending');
+        const present = attendance.filter(r => r.status !== 'ABSENT').length, absent = attendance.length - present;
+        this.charts.set([
+          this.chart('Today attendance', [['Present', present, String(present), '#197a3a'], ['Absent', absent, String(absent), '#b3261e']]),
+          this.chart(`Income and expense, ${this.from} to ${this.to}`, [['Income', income, aed(income), '#197a3a'], ['Expense', spent, aed(spent), '#b3261e']]),
+          this.chart('Salary', [['Paid', paid, aed(paid), '#197a3a'], ['Pending', pending, aed(pending), '#b3261e']]),
+          this.chart('Site due dates (days left)', sites.filter(x => x.dueDate && x.status !== 'Completed').map((x): [string, number, string, string] => {
+            const left = Math.round((Date.parse(x.dueDate) - Date.parse(today)) / 864e5);
+            return [`${x.name} (${x.status})`, left, left < 0 ? `${-left} days late` : `${left} days`, left < 0 ? '#b3261e' : left <= 60 ? '#9a7532' : '#1f4968'];
+          })),
+        ]);
       },
       error: this.fail,
     });
   }
 
-  constructor() { if (this.session()) this.load(); }
+  notes = signal<string[]>([]);
+  showNotes = signal(false);
+  charts = signal<{ title: string; bars: any[] }[]>([]);
+  invoice = signal<any>(null);
+
+  constructor() {
+    if (this.session()) this.open(this.tabs[0]);
+    setInterval(() => this.notify(), 60000);
+  }
+
+  notify() {
+    if (this.session() && this.staff) this.http.get<string[]>(API + '/notifications', this.options).subscribe({ next: n => this.notes.set(n), error: () => {} });
+  }
+
+  private chart(title: string, list: [string, number, string, string][]) {
+    const max = Math.max(1, ...list.map(x => Math.abs(x[1])));
+    return { title, bars: list.map(([label, value, text, color]) => ({ label, text, color, width: Math.abs(value) / max * 100 })) };
+  }
+
+  newInvoice(e: any) {
+    this.invoice.set({ name: e.name, role: e.role, month: day(new Date()).slice(0, 7), basic: e.salary, allowance: e.overTime || 0, deduction: 0, paid: e.paidSalary || 0, note: '' });
+  }
+
+  async downloadInvoice() {
+    const i = this.invoice();
+    const n = (v: any) => Number(String(v || 0).replace(/,/g, ''));
+    const net = n(i.basic) + n(i.allowance) - n(i.deduction);
+    const [{ jsPDF }, { autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
+    const doc = new jsPDF();
+    doc.setFontSize(18).text('AL MASAA', 14, 16);
+    doc.setFontSize(11).text('Salary invoice - ' + i.month, 14, 24).text(`${i.name} (${i.role})`, 14, 31);
+    autoTable(doc, { startY: 37, theme: 'grid', body: [['Basic salary', aed(i.basic)], ['Allowance / overtime', aed(i.allowance)],
+      ['Deduction', aed(i.deduction)], ['Net salary', aed(net)], ['Paid', aed(i.paid)], ['Balance', aed(net - n(i.paid))], ['Note', i.note]] });
+    this.file.set({ url: this.safe.bypassSecurityTrustUrl(URL.createObjectURL(doc.output('blob'))), name: `Invoice-${i.name}-${i.month}.pdf` });
+  }
 
   get staff() { return this.session()?.user.access !== 'EMPLOYEE' && !!this.session()?.user.access; }
   private get options() { return { headers: { 'X-Token': this.session()?.token ?? '' } }; }
@@ -101,10 +151,10 @@ class App {
   }
   logout() { sessionStorage.removeItem('s'); this.session.set(null); this.rows.set([]); this.form.set(null); this.file.set(null); }
 
-  open(tab: string) { this.tab.set(tab); this.rows.set([]); this.form.set(null); this.load(); }
+  open(tab: string) { if (tab === 'Dashboard') { this.to = day(new Date()); this.from = this.to.slice(0, 8) + '01'; } this.invoice.set(null); this.tab.set(tab); this.rows.set([]); this.form.set(null); this.load(); }
 
   load() {
-    this.msg.set(''); this.file.set(null);
+    this.msg.set(''); this.file.set(null); this.notify();
     if (this.tab() === 'Dashboard') { this.dashboard(); return; }
     if (this.schema) {
       if (this.tab() !== 'Sites') this.entries('SITE').subscribe(s => this.siteNames.set(s.map(x => x.name)));
@@ -117,6 +167,7 @@ class App {
   }
 
   private inRange(x: any) {
+    if (this.tab() === 'Emails') return true;
     if (this.tab() === 'Sites') return (!x.date || x.date <= this.to) && (x.status !== 'Completed' || !x.dueDate || x.dueDate >= this.from);
     const d = this.tab() === 'Cheques' ? x.dueDate : x.date;
     return !d || (d >= this.from && d <= this.to);
