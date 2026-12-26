@@ -2,6 +2,7 @@ import { Component, inject, isDevMode, signal } from '@angular/core';
 import { bootstrapApplication, DomSanitizer, SafeUrl } from '@angular/platform-browser';
 import { HttpClient, HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { forkJoin } from 'rxjs';
+import { bi, newPdf } from './i18n';
 import { FormsModule } from '@angular/forms';
 
 const API = isDevMode() ? '/api' : 'https://disciplined-enjoyment-production-561e652f.up.railway.app/api';
@@ -126,12 +127,15 @@ class App {
     const i = this.invoice();
     const n = (v: any) => Number(String(v || 0).replace(/,/g, ''));
     const net = n(i.basic) + n(i.allowance) - n(i.deduction);
-    const [{ jsPDF }, { autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
-    const doc = new jsPDF();
+    let pdf;
+    try { pdf = await newPdf(); } catch (e: any) { this.msg.set(e.message); return; }
+    const { doc, table } = pdf;
     doc.setFontSize(18).text('AL MASAA', 14, 16);
-    doc.setFontSize(11).text('Salary invoice - ' + i.month, 14, 24).text(`${i.name} (${i.role})`, 14, 31);
-    autoTable(doc, { startY: 37, theme: 'grid', body: [['Basic salary', aed(i.basic)], ['Allowance / overtime', aed(i.allowance)],
-      ['Deduction', aed(i.deduction)], ['Net salary', aed(net)], ['Paid', aed(i.paid)], ['Balance', aed(net - n(i.paid))], ['Note', i.note]] });
+    doc.setFontSize(12).text('Salary invoice - ' + i.month, 14, 25).text('فاتورة الراتب', 196, 25, { align: 'right' });
+    doc.text(`${i.name} (${i.role})`, 14, 33);
+    table({ startY: 39, theme: 'grid', body: ([['Basic salary', aed(i.basic)], ['Allowance / overtime', aed(i.allowance)],
+      ['Deduction', aed(i.deduction)], ['Net salary', aed(net)], ['Paid', aed(i.paid)], ['Balance', aed(net - n(i.paid))], ['Note', i.note]] as string[][])
+      .map(([label, value]) => [bi(label), value]) });
     this.file.set({ url: this.safe.bypassSecurityTrustUrl(URL.createObjectURL(doc.output('blob'))), name: `Invoice-${i.name}-${i.month}.pdf` });
   }
 
@@ -229,13 +233,18 @@ class App {
     let blob: Blob;
     if (type === 'csv') {
       const cell = (v: string) => `"${String(v ?? '').replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
-      blob = new Blob(['\ufeff' + [head, ...body].map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' });
+      const lines = [head.map(v => bi(v, ' / ')), ...body.map(r => r.map(v => bi(v, ' / ')))];
+      blob = new Blob(['\ufeff' + lines.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
     } else {
-      const [{ jsPDF }, { autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
-      const doc = new jsPDF({ orientation: 'landscape' });
-      doc.text(title, 14, 14);
-      if (this.tab() !== 'Employees') doc.setFontSize(10).text(`${this.from} to ${this.to}`, 14, 21);
-      autoTable(doc, { startY: 26, head: [head], body, headStyles: { fillColor: [31, 73, 104] } });
+      let pdf;
+      try { pdf = await newPdf(true); } catch (e: any) { this.msg.set(e.message); return; }
+      const { doc, table } = pdf;
+      const width = doc.internal.pageSize.getWidth();
+      doc.setFontSize(14).text(title, 14, 14);
+      const arabic = bi(this.tab(), '|').split('|')[1];
+      if (arabic) doc.text(arabic, width - 14, 14, { align: 'right' });
+      if (this.tab() !== 'Employees') doc.setFontSize(10).text(`${this.from} - ${this.to}`, 14, 21);
+      table({ startY: 26, head: [head.map(v => bi(v))], body: body.map(r => r.map(v => bi(v))) });
       blob = doc.output('blob');
     }
     this.file.set({ url: this.safe.bypassSecurityTrustUrl(URL.createObjectURL(blob)), name: `${title}.${type}` });
